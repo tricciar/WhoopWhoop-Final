@@ -1,0 +1,522 @@
+---
+title: "How Do I Train and Sleep Across the Year?"
+author: "Thomas Ricciardelli"
+format: gfm
+jupyter: python3
+fig-dpi: 144
+execute:
+  echo: false
+  warning: false
+---
+
+I wanted to see how my routine changes through the year as a lacrosse player at Notre Dame. I started with all the workouts I logged, took a closer look at lacrosse, and then checked what happened to my sleep on different kinds of training days.
+
+My summer was quieter for lacrosse, but I still logged plenty of other workouts. In winter/spring I played lacrosse more often, while fall sessions were typically longer. I also logged more sleep in winter/spring than in summer, even with the busier lacrosse schedule.
+
+I start with my overall workout habits, then look at how lacrosse changed month to month and year to year. I finish by comparing my sleep across the seasons and around individual training days.
+
+## The data I used
+
+I matched workouts to their WHOOP cycle using the cycle start time. My export had 1,010 eligible recorded days and 1,171 matched workouts, including 498 labeled Lacrosse. I grouped days into fall (September–November), summer (June–August), and winter/spring (December–May), my lacrosse season.
+
+```{python}
+#| output: false
+import pandas as pd
+import seaborn as sns
+import matplotlib.pyplot as plt
+
+data_folder = "~/Downloads/my_whoop_data_2026_12_02/"
+cycles = pd.read_csv(data_folder + "physiological_cycles.csv")
+workouts = pd.read_csv(data_folder + "workouts.csv")
+
+# Get the calendar date from the wake-up timestamp.
+wake_parts = cycles["Wake onset"].str.split(" ", expand=True)
+wake_parts.columns = ["date", "time"]
+cycles["wake_date"] = wake_parts["date"]
+
+workout_parts = workouts["Workout start time"].str.split(" ", expand=True)
+workout_parts.columns = ["date", "time"]
+clock_parts = workout_parts["time"].str.split(":", expand=True)
+clock_parts.columns = ["hour", "minute", "second"]
+workouts["start_hour"] = clock_parts["hour"].astype(float)
+
+cycles["Wake onset"] = pd.to_datetime(cycles["Wake onset"])
+cycles["Cycle end time"] = pd.to_datetime(cycles["Cycle end time"])
+workouts["Workout start time"] = pd.to_datetime(workouts["Workout start time"])
+
+# Keep completed cycles with one record per wake-up date.
+cycles = cycles.dropna(subset=["Wake onset", "Cycle end time", "Recovery score %"])
+cycles = cycles[~cycles["wake_date"].duplicated(keep=False)]
+
+date_parts = cycles["wake_date"].str.split("-", expand=True)
+date_parts.columns = ["year", "month", "day"]
+cycles["year"] = date_parts["year"].astype(int)
+cycles["month"] = date_parts["month"].astype(int)
+cycles["training_block"] = "Winter/spring"
+cycles.loc[(cycles["month"] >= 6) & (cycles["month"] <= 8), "training_block"] = "Summer"
+cycles.loc[(cycles["month"] >= 9) & (cycles["month"] <= 11), "training_block"] = "Fall"
+block_order = ["Fall", "Summer", "Winter/spring"]
+
+workout_columns = ["Cycle start time", "Workout start time", "Duration (min)", "Activity Strain", "Activity name", "start_hour"]
+cycle_columns = ["Cycle start time", "Wake onset", "Cycle end time", "year", "month", "training_block"]
+activity = workouts[workout_columns].merge(
+    cycles[cycle_columns], on="Cycle start time", how="inner"
+)
+after_wake = activity["Workout start time"] >= activity["Wake onset"]
+before_end = activity["Workout start time"] <= activity["Cycle end time"]
+activity = activity[after_wake & before_end].dropna(subset=["Duration (min)"])
+lacrosse = activity[activity["Activity name"] == "Lacrosse"]
+
+print("Recorded days:", len(cycles))
+print("Matched workouts:", len(activity))
+print("Matched lacrosse sessions:", len(lacrosse))
+```
+
+## 1. What did my overall workout routine look like?
+
+### Which workouts did I log?
+
+I counted Lacrosse, Golf, and the generic WHOOP label Activity separately, and grouped the rest together. I made a table with one row per training block and one column per workout group. Then I divided by each block's total and reshaped the table for the chart.
+
+```{python}
+#| label: fig-workout-mix
+#| fig-cap: "Percentage of logged workouts by activity label and training block."
+#| fig-alt: "Lacrosse makes up most of winter/spring workouts. Summer has much more golf than lacrosse."
+named_types = ["Lacrosse", "Golf", "Activity"]
+workout_types = named_types + ["Other labels"]
+activity["activity_group"] = "Other labels"
+known_type = activity["Activity name"].isin(named_types)
+activity.loc[known_type, "activity_group"] = activity.loc[known_type, "Activity name"]
+
+workout_counts = activity.pivot_table(
+    index="training_block", columns="activity_group",
+    values="Duration (min)", aggfunc="count", fill_value=0,
+).reset_index()
+workout_counts["total"] = workout_counts[workout_types].sum(axis=1)
+
+workout_shares = workout_counts.copy()
+for kind in workout_types:
+    workout_shares[kind] = 100 * workout_counts[kind] / workout_counts["total"]
+
+workout_mix = workout_shares.melt(
+    id_vars=["training_block"], value_vars=workout_types,
+    var_name="activity_group", value_name="share",
+)
+
+sns.set_theme(style="white")
+sns.barplot(
+    data=workout_mix, x="training_block", y="share",
+    hue="activity_group", order=block_order, hue_order=workout_types,
+)
+plt.title("My workout mix changed with the season")
+plt.xlabel("Training block")
+plt.ylabel("Share of logged workouts (%)")
+plt.legend(title="Workout label")
+plt.show()
+```
+
+In summer, I logged 92 golf sessions and 21 lacrosse sessions. In winter/spring, lacrosse alone accounted for 381 of my 608 workouts. Summer had a different mix of activities, even though I was logging less lacrosse.
+
+### What time did I usually work out?
+
+I split the workout start time to get the hour. Then I counted the sessions that started before noon, between noon and 6 p.m., or at 6 p.m. or later.
+
+```{python}
+#| label: fig-workout-start-times
+#| fig-cap: "Each session counts once, based on when it started."
+#| fig-alt: "The noon to 6 p.m. bar is the tallest, followed by before noon and then 6 p.m. or later."
+activity["time_of_day"] = "Noon–6 p.m."
+activity.loc[activity["start_hour"] < 12, "time_of_day"] = "Before noon"
+activity.loc[activity["start_hour"] >= 18, "time_of_day"] = "6 p.m. or later"
+
+sns.countplot(
+    data=activity, x="time_of_day",
+    order=["Before noon", "Noon–6 p.m.", "6 p.m. or later"], color="teal",
+)
+plt.title("Most of my workouts started in the afternoon")
+plt.xlabel("Workout start time")
+plt.ylabel("Number of logged sessions")
+plt.show()
+```
+
+Most sessions started between noon and 6 p.m. That was 736 out of 1,171 workouts, or about 63%.
+
+### Did I take it easier on low-recovery days?
+
+I used my morning WHOOP recovery scores to put days into three groups. Low is 0–33%, middle is 34–66%, and high is 67–100%. I counted days with any logged workout, including workouts other than lacrosse.
+
+```{python}
+#| label: fig-workout-frequency
+#| fig-cap: "Share of recorded days with any logged workout, grouped by morning recovery."
+#| fig-alt: "Workout rates were about 60 percent on low-recovery days, 65 percent on middle days, and 75 percent on high-recovery days."
+all_sessions = activity.groupby("Cycle start time", as_index=False).agg(
+    all_workouts=("Duration (min)", "size"),
+    workout_minutes=("Duration (min)", "sum"),
+)
+routine_days = cycles.merge(all_sessions, on="Cycle start time", how="left")
+routine_days["all_workouts"] = routine_days["all_workouts"].fillna(0)
+routine_days["workout_minutes"] = routine_days["workout_minutes"].fillna(0)
+routine_days["worked_out"] = (routine_days["all_workouts"] > 0).astype(int)
+
+routine_days["recovery_band"] = "Middle"
+routine_days.loc[routine_days["Recovery score %"] <= 33, "recovery_band"] = "Low"
+routine_days.loc[routine_days["Recovery score %"] >= 67, "recovery_band"] = "High"
+band_order = ["Low", "Middle", "High"]
+
+recovery_summary = routine_days.groupby("recovery_band", as_index=False).agg(
+    days=("worked_out", "size"),
+    workout_days=("worked_out", "sum"),
+)
+recovery_summary["workout_pct"] = 100 * recovery_summary["workout_days"] / recovery_summary["days"]
+
+sns.barplot(
+    data=recovery_summary, x="recovery_band", y="workout_pct",
+    order=band_order, color="teal",
+)
+plt.title("I worked out less often on low-recovery days")
+plt.xlabel("Morning recovery group")
+plt.ylabel("Days with a logged workout (%)")
+plt.ylim(0, 100)
+plt.show()
+```
+
+```{python}
+#| output: false
+active_days = routine_days[routine_days["worked_out"] == 1]
+print(active_days.groupby("recovery_band")["workout_minutes"].median())
+```
+
+I logged a workout on 60% of low-recovery days and 75% of high-recovery days. When I did work out, the median total was 89 minutes on low days and 92 minutes on high days. The bigger difference was how often I worked out.
+
+## 2. What changed when I looked at lacrosse specifically?
+
+I compared the number of lacrosse days with the number of recorded days in each block. This gives me a fairer comparison when the blocks cover different numbers of days.
+
+```{python}
+#| output: false
+sessions_by_day = lacrosse.groupby("Cycle start time", as_index=False).agg(
+    sessions=("Duration (min)", "size")
+)
+daily = routine_days.merge(sessions_by_day, on="Cycle start time", how="left")
+daily["sessions"] = daily["sessions"].fillna(0)
+daily["played_lacrosse"] = (daily["sessions"] > 0).astype(int)
+
+frequency = daily.groupby("training_block", as_index=False).agg(
+    recorded_days=("played_lacrosse", "size"),
+    lacrosse_days=("played_lacrosse", "sum"),
+)
+frequency["lacrosse_pct"] = 100 * frequency["lacrosse_days"] / frequency["recorded_days"]
+print(frequency.round(1))
+```
+
+```{python}
+#| label: fig-lacrosse-frequency
+#| fig-cap: "Share of recorded days with at least one lacrosse session."
+#| fig-alt: "Lacrosse was logged on 36 percent of fall days, 6 percent of summer days, and 57 percent of winter/spring days."
+sns.set_theme(style="white")
+sns.barplot(data=frequency, x="training_block", y="lacrosse_pct", order=block_order, color="teal")
+plt.title("I played lacrosse most often in winter/spring")
+plt.xlabel("Training block")
+plt.ylabel("Recorded days with lacrosse (%)")
+plt.ylim(0, 100)
+plt.show()
+```
+
+I logged lacrosse on 57% of winter/spring days, 36% of fall days, and 6% of summer days. Even after accounting for the number of recorded days, I logged the most time in winter/spring: about 6.6 hours per seven recorded days, compared with 4.2 in fall and 0.5 in summer.
+
+```{python}
+#| output: false
+season_minutes = lacrosse.groupby("training_block", as_index=False).agg(
+    total_minutes=("Duration (min)", "sum")
+)
+season_time = frequency.merge(season_minutes, on="training_block")
+season_time["hours_per_7_days"] = 7 * season_time["total_minutes"] / 60 / season_time["recorded_days"]
+print(season_time[["training_block", "hours_per_7_days"]].round(1))
+```
+
+### How long and how hard were those sessions?
+
+```{python}
+#| output: false
+session_summary = lacrosse.groupby("training_block", as_index=False).agg(
+    sessions=("Duration (min)", "size"),
+    total_minutes=("Duration (min)", "sum"),
+    median_minutes=("Duration (min)", "median"),
+    median_strain=("Activity Strain", "median"),
+)
+print(session_summary.round(2))
+```
+
+```{python}
+#| label: fig-lacrosse-length
+#| fig-cap: "Session lengths by training block. Individual outliers are omitted from the chart."
+#| fig-alt: "The fall box is centered at 72.5 minutes, summer at 52 minutes, and winter/spring at 59 minutes."
+sns.boxplot(
+    data=lacrosse, x="Duration (min)", y="training_block",
+    order=block_order, color="#A5CFCC", showfliers=False,
+)
+plt.title("Fall sessions were usually longer")
+plt.xlabel("Session length (minutes)")
+plt.ylabel("Training block")
+plt.tight_layout()
+plt.show()
+```
+
+The median fall session lasted 72.5 minutes, compared with 59 minutes in winter/spring and 52 minutes in summer.
+
+```{python}
+#| label: fig-lacrosse-strain
+#| fig-cap: "Each dot is one session. The chart stops at 250 minutes so the main cluster is easier to see. The one longer session is still included in the summary."
+#| fig-alt: "Longer lacrosse sessions tend to have higher strain, with overlap between the three training blocks."
+sns.scatterplot(
+    data=lacrosse, x="Duration (min)", y="Activity Strain",
+    hue="training_block", hue_order=block_order, alpha=0.6,
+)
+plt.title("Session length and WHOOP strain")
+plt.xlabel("Session length (minutes)")
+plt.ylabel("WHOOP Activity Strain")
+plt.xlim(0, 250)
+plt.legend(title="Training block")
+plt.show()
+```
+
+Fall also had the highest overall median WHOOP strain at 12.25, compared with 10.1 in winter/spring. I checked sessions in the same 45-to-75-minute range because fall sessions were typically longer.
+
+```{python}
+#| output: false
+similar_length = lacrosse[
+    (lacrosse["Duration (min)"] >= 45) & (lacrosse["Duration (min)"] <= 75)
+]
+similar_summary = similar_length.groupby("training_block", as_index=False).agg(
+    sessions=("Activity Strain", "count"),
+    median_strain=("Activity Strain", "median"),
+)
+print(similar_summary.round(2))
+```
+
+Within that range, the median strain was 10.35 in fall and 10.2 in winter/spring. The difference looks smaller when I compare sessions of similar length.
+
+### When did my lacrosse workload peak?
+
+I broke the same workload numbers down by month to see when I played the most. Each point combines that month across the years in my export.
+
+```{python}
+#| label: fig-lacrosse-monthly
+#| fig-cap: "Logged lacrosse hours per seven recorded days, grouped by calendar month."
+#| fig-alt: "Lacrosse time peaks in April at 7.7 hours per seven recorded days, drops in summer, and rises again in September and October."
+month_days = cycles.groupby("month", as_index=False).agg(
+    recorded_days=("wake_date", "size")
+)
+month_minutes = lacrosse.groupby("month", as_index=False).agg(
+    total_minutes=("Duration (min)", "sum")
+)
+monthly = month_days.merge(month_minutes, on="month", how="left")
+monthly["total_minutes"] = monthly["total_minutes"].fillna(0)
+monthly["hours_per_7_days"] = (monthly["total_minutes"] / 60) * 7 / monthly["recorded_days"]
+
+sns.lineplot(data=monthly, x="month", y="hours_per_7_days", marker="o", color="teal")
+plt.title("April was my busiest month for lacrosse")
+plt.xticks(range(1, 13), ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
+plt.xlabel("Month")
+plt.ylabel("Lacrosse hours per seven recorded days")
+plt.show()
+```
+
+April was my busiest month at 7.7 hours per seven recorded days. The rate stayed below one hour in each summer month, then climbed again in September and October. I had 27 recorded December days and no sessions labeled lacrosse on those days.
+
+### How often did I log more than one lacrosse session in a day?
+
+I counted days with at least two sessions, then divided by the number of days when I played lacrosse in each block.
+
+```{python}
+#| label: fig-lacrosse-multiple-sessions
+#| fig-cap: "The percentage uses lacrosse days as the denominator for each block."
+#| fig-alt: "Multiple sessions were logged on about 23 percent of fall lacrosse days, 18 percent of summer days, and 29 percent of winter/spring days."
+daily["multiple_sessions"] = (daily["sessions"] >= 2).astype(int)
+played_days = daily[daily["played_lacrosse"] == 1]
+double_days = played_days.groupby("training_block", as_index=False).agg(
+    days_played=("played_lacrosse", "size"),
+    multiple_days=("multiple_sessions", "sum"),
+)
+double_days["multiple_pct"] = 100 * double_days["multiple_days"] / double_days["days_played"]
+
+sns.barplot(data=double_days, x="training_block", y="multiple_pct", order=block_order, color="teal")
+plt.title("I doubled up most often in winter/spring")
+plt.xlabel("Training block")
+plt.ylabel("Lacrosse days with 2+ sessions (%)")
+plt.ylim(0, 40)
+plt.show()
+```
+
+I had multiple sessions on 79 of 277 winter/spring lacrosse days, or about 29%. The rate was 23% in fall and 18% in summer. Playing on more days and logging extra sessions on some of those days both contributed to my winter/spring totals.
+
+### How did my spring workload change over the years?
+
+I compared January through May across years so that each point uses the same months. I again measured lacrosse hours per seven recorded days, since I had a different number of records each year.
+
+```{python}
+#| label: fig-lacrosse-spring-years
+#| fig-cap: "January through May of each year, scaled to seven recorded days."
+#| fig-alt: "Spring lacrosse workload dipped from 5.3 hours in 2023 to 3.7 in 2024, then rose to 8.6 in 2025 and 9.0 in 2026."
+spring_days = cycles[cycles["month"] <= 5]
+spring_sessions = lacrosse[lacrosse["month"] <= 5]
+year_days = spring_days.groupby("year", as_index=False).agg(
+    recorded_days=("wake_date", "size")
+)
+year_minutes = spring_sessions.groupby("year", as_index=False).agg(
+    total_minutes=("Duration (min)", "sum")
+)
+spring_years = year_days.merge(year_minutes, on="year", how="left")
+spring_years["total_minutes"] = spring_years["total_minutes"].fillna(0)
+spring_years["hours_per_7_days"] = 7 * spring_years["total_minutes"] / 60 / spring_years["recorded_days"]
+
+sns.lineplot(data=spring_years, x="year", y="hours_per_7_days", marker="o", color="teal")
+plt.title("I logged more lacrosse time in my last two springs")
+plt.xticks([2023, 2024, 2025, 2026])
+plt.xlabel("Year")
+plt.ylabel("Lacrosse hours per seven recorded days")
+plt.ylim(0, 10)
+plt.show()
+```
+
+The rate was about 5.3 hours in spring 2023, 3.7 in 2024, 8.6 in 2025, and 9.0 in 2026. Spring 2024 had only 73 recorded days, so that year's number represents a smaller part of the season.
+
+## 3. What happened to my sleep around different kinds of training days?
+
+### How much did I usually sleep in each season?
+
+Across all recorded days, my median night of sleep was 6 hours 54 minutes in fall, 6 hours 41 minutes in summer, and 7 hours 9 minutes in winter/spring. I wanted to see what happened around a particular training day, too.
+
+```{python}
+#| label: fig-sleep-by-season
+#| fig-cap: "WHOOP-recorded time asleep, grouped by the date I woke up. Individual outliers are omitted from the figure."
+#| fig-alt: "The median is highest in winter and spring, although sleep times overlap across the three blocks."
+sleep_by_block = cycles.groupby("training_block")["Asleep duration (min)"].median()
+sns.boxplot(
+    data=cycles, x="Asleep duration (min)", y="training_block",
+    order=block_order, color="#A5CFCC", showfliers=False,
+)
+plt.title("My typical night was longest in winter/spring")
+plt.xlabel("Time asleep (minutes)")
+plt.ylabel("Training block")
+plt.tight_layout()
+plt.show()
+```
+
+### Did I sleep more or less after training?
+
+I matched each day to the next calendar morning in the sleep records. This gave me two nights for each training day: the night before and the night after. I only used exact next-day matches, so a gap in the export wouldn't turn into a comparison across several days.
+
+```{python}
+#| label: fig-sleep-after-training
+#| fig-cap: "Median change in sleep minutes from the night before to the night after a training day. A value below zero means less sleep the following night."
+#| fig-alt: "Changes in sleep vary by training block and workout type. Fall lacrosse days show the largest drop."
+sleep_days = daily.copy()
+sleep_days["day_type"] = "No workout logged"
+sleep_days.loc[sleep_days["all_workouts"] > 0, "day_type"] = "Other workout day"
+sleep_days.loc[sleep_days["played_lacrosse"] == 1, "day_type"] = "Lacrosse day"
+sleep_days["sleep_before"] = sleep_days["Asleep duration (min)"]
+sleep_days["next_wake_date"] = pd.to_datetime(sleep_days["wake_date"]) + pd.DateOffset(days=1)
+
+next_sleep = cycles[["wake_date", "Asleep duration (min)"]].copy()
+next_sleep.columns = ["next_wake_date", "sleep_after"]
+next_sleep["next_wake_date"] = pd.to_datetime(next_sleep["next_wake_date"])
+
+sleep_pairs = sleep_days.merge(next_sleep, on="next_wake_date", how="inner")
+sleep_pairs = sleep_pairs.dropna(subset=["sleep_before", "sleep_after"])
+sleep_pairs["sleep_change"] = sleep_pairs["sleep_after"] - sleep_pairs["sleep_before"]
+
+sleep_summary = sleep_pairs.groupby(["training_block", "day_type"], as_index=False).agg(
+    days=("sleep_change", "size"),
+    median_change=("sleep_change", "median"),
+)
+
+sns.barplot(
+    data=sleep_summary, x="training_block", y="median_change",
+    hue="day_type", order=block_order,
+    hue_order=["Lacrosse day", "Other workout day", "No workout logged"],
+)
+plt.axhline(0, color="gray")
+plt.title("How my sleep changed after different days")
+plt.xlabel("Training block")
+plt.ylabel("Median change in sleep (minutes)")
+plt.legend(title="Type of day")
+plt.show()
+```
+
+There were 979 matched day pairs. After fall lacrosse days, the median change was about 22 minutes less sleep. In winter/spring, the difference was only 7 minutes less. Summer went the other way, but that result came from just 17 lacrosse days. Things like class, travel, and workout timing could also explain some of the differences.
+
+### How did sleep length line up with morning recovery?
+
+I grouped my nights by hours asleep and compared the WHOOP recovery score recorded the morning I woke up.
+
+```{python}
+#| output: false
+sleep_and_recovery = cycles.dropna(subset=["Asleep duration (min)", "Recovery score %"]).copy()
+sleep_and_recovery["sleep_group"] = "6 to under 7 hours"
+sleep_and_recovery.loc[sleep_and_recovery["Asleep duration (min)"] < 360, "sleep_group"] = "Under 6 hours"
+sleep_and_recovery.loc[sleep_and_recovery["Asleep duration (min)"] >= 420, "sleep_group"] = "7 hours or more"
+recovery_by_sleep = sleep_and_recovery.groupby("sleep_group", as_index=False).agg(
+    nights=("Recovery score %", "size"),
+    median_recovery=("Recovery score %", "median"),
+)
+print(recovery_by_sleep)
+```
+
+My median recovery score was 38% after nights under six hours, 60% after six to under seven hours, and 68% after seven hours or more. WHOOP uses information about sleep as one input to its recovery score, so part of this pattern may come from how the score is calculated. [How WHOOP calculates Recovery](https://developer.prod.whoop.com/docs/whoop-101/#recovery)
+
+### How did recovery look the morning after different workouts?
+
+I matched each day to the following morning's WHOOP recovery score. On days with more than one workout, I used the label of the longest session. If two sessions tied, I used the earlier one. I kept Lacrosse, Golf, and WHOOP's generic Activity label separate, and grouped the remaining workout labels together.
+
+```{python}
+#| label: fig-recovery-by-workout
+#| fig-cap: "Next-morning WHOOP recovery by the longest logged workout of the previous day."
+#| fig-alt: "Median next-morning recovery was 55 percent after lacrosse, 67 after golf, 56 after Activity, 53 after other workouts, and 67 after days with no workout logged."
+ordered_workouts = activity.sort_values(
+    ["Duration (min)", "Workout start time", "Activity name"],
+    ascending=[False, True, True],
+)
+main_workout = ordered_workouts[~ordered_workouts["Cycle start time"].duplicated()]
+recovery_lookup = cycles[["wake_date", "Recovery score %"]].copy()
+recovery_lookup.columns = ["next_wake_date", "next_recovery"]
+recovery_lookup["next_wake_date"] = pd.to_datetime(recovery_lookup["next_wake_date"])
+
+recovery_days = sleep_days.merge(
+    main_workout[["Cycle start time", "Activity name"]], on="Cycle start time", how="left"
+)
+recovery_days = recovery_days.merge(recovery_lookup, on="next_wake_date", how="inner")
+recovery_days["recovery_group"] = "Other workout"
+named_workout = recovery_days["Activity name"].isin(["Lacrosse", "Golf", "Activity"])
+recovery_days.loc[named_workout, "recovery_group"] = recovery_days.loc[named_workout, "Activity name"]
+recovery_days.loc[recovery_days["all_workouts"] == 0, "recovery_group"] = "No workout logged"
+recovery_order = ["Lacrosse", "Golf", "Activity", "Other workout", "No workout logged"]
+
+sns.boxplot(
+    data=recovery_days, x="next_recovery", y="recovery_group",
+    order=recovery_order, color="#A5CFCC",
+)
+plt.title("Morning recovery after different workouts")
+plt.xlabel("Next-morning WHOOP recovery (%)")
+plt.ylabel("Previous day's main workout")
+plt.xlim(0, 100)
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| output: false
+recovery_by_workout = recovery_days.groupby("recovery_group", as_index=False).agg(
+    days=("next_recovery", "size"),
+    median_recovery=("next_recovery", "median"),
+)
+print(recovery_by_workout)
+```
+
+My median next-morning recovery was 55% after lacrosse (318 days) and 67% after golf (95 days). It was 56% after days labeled Activity, 53% after other workouts, and 67% after days with no workout logged. The workout mix changed across seasons, so differences in my schedule and sleep could also play a role.
+
+## What I learned
+
+Looking at all my workouts changed how I read the lacrosse numbers. In summer I shifted toward other activities. In winter/spring I played lacrosse more often, sometimes logged multiple sessions a day, and slept longer on a typical night. Fall stood out for longer lacrosse sessions and a bigger drop in sleep after days I played.
+
+Source data: my December 2026 WHOOP export.
